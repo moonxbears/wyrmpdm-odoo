@@ -1,6 +1,6 @@
 # HackPDM Production Server Deployment & Operations
 
-This directory provides production deployment, reverse-proxy TLS, backup/DR, log rotation, health monitoring, and client-release rollout assets for the HackPDM **Odoo 16.0 + PostgreSQL 15** backend.
+This directory provides production deployment, reverse-proxy TLS, backup/DR, log rotation, health monitoring, and client-release rollout assets for the HackPDM **Odoo 16.0 (`hackpdm` `16.0.1.2.0`) + PostgreSQL 15** backend.
 
 ## Architecture Requirements
 
@@ -38,12 +38,19 @@ docker compose -f docker-compose.prod.yml run --rm odoo \
 docker compose -f docker-compose.prod.yml up -d
 ```
 
+To upgrade `hackpdm` after pulling a newer release (takes care of migrations, `hp.directory.parent_path` `_parent_store` indexing, and composite `hp_version_relationship` indexes):
+```bash
+docker compose -f docker-compose.prod.yml run --rm odoo \
+  odoo --database="$ODOO_DB" -u hackpdm --without-demo=all --stop-after-init
+docker compose -f docker-compose.prod.yml up -d odoo
+```
+
 ### Environment Variables (`.env.example`)
 
 | Variable | Default / Example | Used By |
 |---|---|---|
 | `HACKPDM_DOMAIN` | `pdm.example.com` | `caddy` (`Caddyfile` site address & ACME TLS) |
-| `ODOO_DB` | `hackpdm_prod` | `postgres` (`POSTGRES_DB`), `odoo` (`--database` / `--db-filter`) |
+| `ODOO_DB` | `hackpdm_prod` | `odoo` (`--database` / `--db-filter`), `backup.sh` (`postgres` uses fixed `POSTGRES_DB=postgres`) |
 | `POSTGRES_USER` | `odoo` | `postgres` (`POSTGRES_USER`), `odoo` (`USER`) |
 | `POSTGRES_PASSWORD` | `CHANGE_ME_...` | `postgres` (`POSTGRES_PASSWORD`), `odoo` (`PASSWORD`) |
 | `ODOO_ADMIN_PASSWD` | `CHANGE_ME_...` | `odoo` (written to `/var/lib/odoo/.odoo-prod.conf` as `admin_passwd`) |
@@ -65,7 +72,8 @@ sudo cp deploy/nginx/hackpdm.conf /etc/nginx/sites-available/hackpdm.conf
 sudo ln -sf /etc/nginx/sites-available/hackpdm.conf /etc/nginx/sites-enabled/hackpdm.conf
 sudo nginx -t && sudo systemctl reload nginx
 
-# Optional: install logrotate policy for /var/log/odoo/odoo.log
+# Note: setup.sh already installs deploy/logrotate-odoo to /etc/logrotate.d/odoo;
+# run this manually only if configuring bare metal without setup.sh:
 sudo cp deploy/logrotate-odoo /etc/logrotate.d/odoo
 ```
 
