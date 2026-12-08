@@ -348,8 +348,11 @@ class hp_version(models.Model):
 
     @api.model
     def checkout_entry(self, version_id, node):
-        """Check out a file's latest version to the caller on the given node id or name."""
-        hp_guard.require_int(version_id, f"checkout_entry expects a version id, got {version_id!r}")
+        """Check out one or more files' latest versions to the caller on the given node id or name."""
+        version_ids = hp_guard.clean_id_list(
+            version_id, allow_empty=False, allow_none=False,
+            error_msg=f"checkout_entry expects version id(s), got {version_id!r}",
+        )
         Node = self.env["hp.node"]
         if hp_guard.is_pos_int(node):
             node_rec = Node.browse(node).exists()
@@ -360,14 +363,24 @@ class hp_version(models.Model):
         if not node_rec:
             raise UserError(f"checkout_entry: node {node!r} not found")
         node_rec.ensure_one()
-        v_rec = hp_guard.require_record(
-            self.env, "hp.version", version_id, not_found_msg=f"checkout_entry: version {version_id} does not exist"
-        )
-        entry = v_rec.entry_id
-        entry._check_checkout_state()
-        if entry.checkout_user and entry.checkout_user.id != self.env.uid:
-            raise UserError(f"'{entry.name}' is already checked out to {entry.checkout_user.name}")
-        (entry.latest_version_id or v_rec).write({
+        unique_ids = list(dict.fromkeys(version_ids))
+        v_recs = self.env["hp.version"].browse(unique_ids).exists()
+        if len(v_recs) != len(unique_ids):
+            found = set(v_recs.ids)
+            missing = next(vid for vid in unique_ids if vid not in found)
+            raise UserError(f"checkout_entry: version {missing} does not exist")
+        target_ids = []
+        seen_targets = set()
+        for v_rec in v_recs:
+            entry = v_rec.entry_id
+            entry._check_checkout_state()
+            if entry.checkout_user and entry.checkout_user.id != self.env.uid:
+                raise UserError(f"'{entry.name}' is already checked out to {entry.checkout_user.name}")
+            tid = (entry.latest_version_id or v_rec).id
+            if tid not in seen_targets:
+                seen_targets.add(tid)
+                target_ids.append(tid)
+        self.env["hp.version"].browse(target_ids).write({
             "checkout_user": self.env.uid,
             "checkout_date": fields.Datetime.now(),
             "checkout_node": node_rec.id,

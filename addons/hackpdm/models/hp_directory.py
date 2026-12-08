@@ -164,17 +164,35 @@ class hp_directory(models.Model):
         return child_entries
 
     @api.model
-    def _recurse_directories(self, directory, withEntries: bool):
-        return {
-            "id": directory.id,
-            "name": directory.name,
-            "directories": {
-                child.name: self._recurse_directories(child, withEntries)
-                for child in directory.child_ids
-                if not child.deleted
-            },
-            "entries": self._get_entry_dict(directory, False) if withEntries else {},
-        }
+    def _build_directory_tree(self, root, with_entries: bool):
+        rows = self.search(
+            [("id", "child_of", root.id), ("deleted", "=", False)], order="id"
+        ).read(["name", "parent_id"], load=None)
+        by_id = {row["id"]: row for row in rows}
+        if root.id not in by_id:
+            return {}
+        children_by_parent: dict[int, list[dict]] = {}
+        for row in rows:
+            parent = row["parent_id"]
+            parent_id = parent[0] if isinstance(parent, (list, tuple)) else parent
+            if parent_id:
+                children_by_parent.setdefault(parent_id, []).append(row)
+
+        nodes: dict[int, dict] = {}
+
+        def _assemble(dir_id: int) -> dict:
+            node = {"id": dir_id, "name": by_id[dir_id]["name"], "directories": {}, "entries": {}}
+            nodes[dir_id] = node
+            for child in children_by_parent.get(dir_id, ()):
+                if child["id"] not in nodes:
+                    node["directories"][child["name"]] = _assemble(child["id"])
+            return node
+
+        tree = _assemble(root.id)
+        if with_entries:
+            for d in self.browse(list(nodes)):
+                nodes[d.id]["entries"] = self._get_entry_dict(d, False)
+        return tree
 
     def _browse_readable_dir(self, dir_id, *, allow_deleted=False, check_entries=False):
         self.env["hp.directory"].check_access_rights("read")
@@ -191,7 +209,7 @@ class hp_directory(models.Model):
         """Return a folder and its active subtree as a nested dictionary."""
         hp_guard.require_int(value, f"get_children_directories_by_id expects a directory id, got {value!r}")
         record = self._browse_readable_dir(value)
-        return self._recurse_directories(record, bool(withEntries)) if record else {}
+        return self._build_directory_tree(record, bool(withEntries)) if record else {}
 
     @api.model
     def get_entries(self, value):
