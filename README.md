@@ -37,6 +37,6 @@ Atomically merge-upserts an edition (`lite` or `full`) and target RID (`win-x64`
 ```bash
 ODOO_URL=https://pdm.example.com ODOO_DB=hackpdm_prod ODOO_USER=admin ODOO_PASSWORD=... \
   python3 deploy/publish_client_release.py ">=1.2.0, <2.0.0" \
-    https://github.com/moonxbears/wyrmpdm-lite/releases/download/v1.2.0/HackPDM-Lite-1.2.0-win-x64-setup.exe \
+    https://github.com/moonxbears/wyrmpdm/releases/download/v1.2.0/HackPDM-Lite-1.2.0-win-x64-setup.exe \
     <64-char-sha256> --latest-version 1.2.0 --edition lite --rid win-x64
 ```

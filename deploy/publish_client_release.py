@@ -13,7 +13,7 @@ import xmlrpc.client
 
 VALID_EDITIONS = ("lite", "full")
 DEFAULT_RELEASE_NOTES = {
-    "lite": "https://github.com/moonxbears/wyrmpdm-lite/releases",
+    "lite": "https://github.com/moonxbears/wyrmpdm/releases",
     "full": "https://github.com/moonxbears/wyrmpdm-full/releases",
 }
 

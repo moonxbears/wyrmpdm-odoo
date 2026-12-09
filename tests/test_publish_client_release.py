@@ -23,7 +23,7 @@ class PublishClientReleaseTests(unittest.TestCase):
             edition="lite",
             rid="win-x64",
             version_rule=">=1.2.0, <2.0.0",
-            download_url="https://github.com/moonxbears/wyrmpdm-lite/releases/download/v1.2.0/HackPDM-Lite-1.2.0-win-x64-setup.exe",
+            download_url="https://github.com/moonxbears/wyrmpdm/releases/download/v1.2.0/HackPDM-Lite-1.2.0-win-x64-setup.exe",
             sha256=_SHA_LITE,
             latest_version="1.2.0",
         )
@@ -54,7 +54,7 @@ class PublishClientReleaseTests(unittest.TestCase):
     def test_cli_parses_edition_rid_and_legacy_flag(self) -> None:
         args = _parse_and_validate([
             ">=1.2.0, <2.0.0",
-            "https://github.com/moonxbears/wyrmpdm-lite/releases/download/v1.2.0/HackPDM-Lite-1.2.0-linux-x64.tar.gz",
+            "https://github.com/moonxbears/wyrmpdm/releases/download/v1.2.0/HackPDM-Lite-1.2.0-linux-x64.tar.gz",
             _SHA_LITE,
             "--latest-version", "1.2.0",
             "--edition", "lite",

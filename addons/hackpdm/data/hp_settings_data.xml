@@ -45,7 +45,7 @@
             <field name="name">client_releases_json</field>
             <field name="description">JSON manifest (schema 1) of published HackPDM client editions and per-platform packages</field>
             <field name="type">char</field>
-            <field name="char_value">{"schema":1,"required_version":"&gt;=1.2.0, &lt;2.0.0","editions":{"lite":{"latest_version":"","release_notes_url":"https://github.com/moonxbears/wyrmpdm-lite/releases","packages":{}},"full":{"latest_version":"","release_notes_url":"https://github.com/moonxbears/wyrmpdm-full/releases","packages":{}}}}</field>
+            <field name="char_value">{"schema":1,"required_version":"&gt;=1.2.0, &lt;2.0.0","editions":{"lite":{"latest_version":"","release_notes_url":"https://github.com/moonxbears/wyrmpdm/releases","packages":{}},"full":{"latest_version":"","release_notes_url":"https://github.com/moonxbears/wyrmpdm-full/releases","packages":{}}}}</field>
         </record>
     </data>
 </odoo>
