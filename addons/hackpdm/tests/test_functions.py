@@ -592,3 +592,137 @@ class TestServerFunctions(HackpdmCase):
             for p in (old_orphan_spool, fresh_unknown_spool, live_spool):
                 if os.path.exists(p):
                     os.remove(p)
+
+    # ------------------------------------------------------------ directory lifecycle RPCs
+
+    def test_directory_logical_delete_empty_and_nested_subtree(self):
+        Dir = self._model("hp.directory", self.alice)
+
+        # Empty directory
+        empty_dir = self._make_dir("ld_empty", parent=self.folder, user=self.alice)
+        res_empty = Dir.logical_delete(empty_dir.id)
+        self._next_rpc()
+        self.assertEqual(res_empty, {"deleted_dir_ids": [empty_dir.id], "deleted_entry_ids": []})
+        self.assertTrue(empty_dir.deleted)
+
+        # Idempotent on already-deleted directory
+        self.assertEqual(
+            Dir.logical_delete([empty_dir.id]),
+            {"deleted_dir_ids": [], "deleted_entry_ids": []},
+        )
+
+        # Nested subtree with active entries, already-deleted entry, and untouched sibling
+        parent_dir = self._make_dir("ld_parent", parent=self.folder, user=self.alice)
+        child_dir = self._make_dir("ld_child", parent=parent_dir, user=self.alice)
+        grand_dir = self._make_dir("ld_grand", parent=child_dir, user=self.alice)
+        sibling_dir = self._make_dir("ld_sibling", parent=self.folder, user=self.alice)
+
+        e_parent, _ = self._make_file("ld_p.txt", b"p", folder=parent_dir, user=self.alice, node=self.node)
+        e_grand, _ = self._make_file("ld_g.txt", b"g", folder=grand_dir, user=self.alice, node=self.node)
+        e_already_del = self._make_entry("ld_old.txt", folder=child_dir, deleted=True)
+        e_sibling, _ = self._make_file("ld_s.txt", b"s", folder=sibling_dir, user=self.alice, node=self.node)
+
+        res = Dir.logical_delete([parent_dir.id, parent_dir.id])
+        self._next_rpc()
+        self.assertEqual(res["deleted_dir_ids"], sorted([parent_dir.id, child_dir.id, grand_dir.id]))
+        self.assertEqual(res["deleted_entry_ids"], sorted([e_parent.id, e_grand.id]))
+        self.assertTrue(all(d.deleted for d in (parent_dir, child_dir, grand_dir)))
+        self.assertTrue(all(e.deleted for e in (e_parent, e_grand, e_already_del)))
+        self.assertFalse(sibling_dir.deleted)
+        self.assertFalse(e_sibling.deleted)
+
+    def test_directory_restore_recursive_non_recursive_and_batch_parent_child(self):
+        Dir = self._model("hp.directory", self.alice)
+        parent_dir = self._make_dir("rst_parent", parent=self.folder, user=self.alice)
+        child_dir = self._make_dir("rst_child", parent=parent_dir, user=self.alice)
+        grand_dir = self._make_dir("rst_grand", parent=child_dir, user=self.alice)
+
+        Dir.logical_delete([parent_dir.id])
+        self._next_rpc()
+        self.assertTrue(all(d.deleted for d in (parent_dir, child_dir, grand_dir)))
+
+        # Non-recursive restores only the explicitly requested parent
+        res_single = Dir.restore([parent_dir.id], recursive=False)
+        self._next_rpc()
+        self.assertEqual(res_single, {"restored_dir_ids": [parent_dir.id]})
+        self.assertFalse(parent_dir.deleted)
+        self.assertTrue(child_dir.deleted)
+        self.assertTrue(grand_dir.deleted)
+
+        # Re-delete, then restore parent + child together with recursive=False (child before parent in input)
+        Dir.logical_delete([parent_dir.id])
+        self._next_rpc()
+        res_pair = Dir.restore([child_dir.id, parent_dir.id], recursive=False)
+        self._next_rpc()
+        self.assertEqual(res_pair, {"restored_dir_ids": sorted([parent_dir.id, child_dir.id])})
+        self.assertFalse(parent_dir.deleted)
+        self.assertFalse(child_dir.deleted)
+        self.assertTrue(grand_dir.deleted)
+
+        # Recursive restore on already-active parent still restores remaining deleted descendants
+        res_rem = Dir.restore([parent_dir.id], recursive=True)
+        self._next_rpc()
+        self.assertEqual(res_rem, {"restored_dir_ids": [grand_dir.id]})
+        self.assertFalse(grand_dir.deleted)
+
+        # Full 3-level recursive restore in one call
+        Dir.logical_delete([parent_dir.id])
+        self._next_rpc()
+        res_all = Dir.restore([parent_dir.id], recursive=True)
+        self._next_rpc()
+        self.assertEqual(res_all, {"restored_dir_ids": sorted([parent_dir.id, child_dir.id, grand_dir.id])})
+        self.assertFalse(any(d.deleted for d in (parent_dir, child_dir, grand_dir)))
+
+    def test_directory_permanent_delete_empty_nested_and_released_subtree(self):
+        pdm_admin = self._create_pdm_admin("hp_fn_dir_pdel_admin", "PDM Admin Dir")
+        self.assertFalse(pdm_admin.has_group("base.group_system"))
+        DirAdmin = self._model("hp.directory", pdm_admin)
+
+        # Empty directory
+        empty_dir = self._make_dir("pd_empty", parent=self.folder)
+        res_empty = DirAdmin.permanent_delete([empty_dir.id])
+        self._next_rpc()
+        self.assertEqual(res_empty, {"deleted_dir_ids": [empty_dir.id], "deleted_entry_ids": []})
+        self.assertFalse(empty_dir.exists())
+
+        # Nested subtree with active entry, deleted entry, versions, properties, attachments, and untouched sibling
+        parent_dir = self._make_dir("pd_parent", parent=self.folder)
+        child_dir = self._make_dir("pd_child", parent=parent_dir)
+        grand_dir = self._make_dir("pd_grand", parent=child_dir)
+        sibling_dir = self._make_dir("pd_sibling", parent=self.folder)
+
+        e_live, v_live = self._make_file("pd_live.txt", b"live-bytes", folder=parent_dir, node=self.node)
+        self.env["hp.version.property"].create(
+            {"version_id": v_live.id, "prop_id": self.prop.id, "text_value": "alu"}
+        )
+        e_del, v_del = self._make_file("pd_del.txt", b"del-bytes", folder=grand_dir, node=self.node)
+        e_del.write({"deleted": True})
+        child_dir.write({"deleted": True})
+        self._next_rpc()
+
+        res = DirAdmin.permanent_delete([parent_dir.id, grand_dir.id])
+        self._next_rpc()
+        self.assertEqual(res["deleted_dir_ids"], sorted([parent_dir.id, child_dir.id, grand_dir.id]))
+        self.assertEqual(res["deleted_entry_ids"], sorted([e_live.id, e_del.id]))
+        for rec in (parent_dir, child_dir, grand_dir, e_live, v_live, e_del, v_del):
+            self.assertFalse(rec.exists())
+        self.assertTrue(sibling_dir.exists())
+
+        # Subtree with a released entry requires force_released=True
+        rel_dir = self._make_dir("pd_released", parent=self.folder)
+        e_rel, v_rel = self._make_file("pd_rel.txt", b"rel-bytes", folder=rel_dir, node=self.node)
+        review = self._create_release_review(v_rel, review_deadline=False, release_note="Release")
+        self.env["hp.release.review"].reviewer_decision(review.id, True, "Approved")
+        self._next_rpc()
+
+        with self.assertRaises(UserError):
+            DirAdmin.permanent_delete([rel_dir.id])
+        self._next_rpc()
+        self.assertTrue(rel_dir.exists())
+        self.assertTrue(e_rel.exists())
+
+        res_force = DirAdmin.permanent_delete([rel_dir.id], force_released=True)
+        self._next_rpc()
+        self.assertEqual(res_force, {"deleted_dir_ids": [rel_dir.id], "deleted_entry_ids": [e_rel.id]})
+        self.assertFalse(rel_dir.exists())
+        self.assertFalse(e_rel.exists())

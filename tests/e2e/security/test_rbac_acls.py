@@ -95,6 +95,9 @@ class TestRbacAndAcls(SecurityTestCase):
             ("hp.entry", "write", [[eid], {"deleted": True}]),
             ("hp.version", "write", [[vid], {"checkout_user": self.vault.viewer.uid}]),
             ("hp.node", "write", [[node_id], {"name": "hijack"}]),
+            ("hp.directory", "logical_delete", [[scratch_dir]]),
+            ("hp.directory", "restore", [[scratch_dir]]),
+            ("hp.directory", "permanent_delete", [[scratch_dir]]),
         ))
 
     @tier(1)
@@ -316,6 +319,7 @@ class TestRbacAndAcls(SecurityTestCase):
             ("hp.release.review", "reviewer_decision", [rev_id, True, "no"]),
             ("hp.version", "cleanup_filestore", []),
             ("hp.entry", "permanent_delete", [[eid]]),
+            ("hp.directory", "permanent_delete", [[scratch_dir]]),
         )
         for sess in (self.viewer, self.engineer):
             self.assert_calls_denied(sess, admin_calls)
@@ -326,3 +330,95 @@ class TestRbacAndAcls(SecurityTestCase):
         self.assertGreater(int(decision["release_id"]), 0)
         self.assertIn("orphan_attachments_removed", self.pdm_admin.execute_kw("hp.version", "cleanup_filestore", []))
         self.assertTrue(self.perm_delete(self.pdm_admin, [eid]))
+
+    @tier(3)
+    @feature("F2")
+    def test_t3_directory_lifecycle_rpcs_rbac_and_invariants(self) -> None:
+        empty_dir = self.scratch_dir(self.engineer, prefix="dir_lc_empty")
+        parent_dir = self.scratch_dir(self.engineer, prefix="dir_lc_parent")
+        child_dir = self.scratch_dir(self.engineer, parent_id=parent_dir, prefix="dir_lc_child")
+        grand_dir = self.scratch_dir(self.engineer, parent_id=child_dir, prefix="dir_lc_grand")
+        sibling_dir = self.scratch_dir(self.engineer, prefix="dir_lc_sib")
+
+        e_parent, _ = self.make_entry(self.engineer, parent_dir, prefix="dir_lc_p", content=b"parent\n")
+        e_grand, v_grand = self.make_entry(self.engineer, grand_dir, prefix="dir_lc_g", content=b"grand\n")
+        e_already_del, _ = self.make_entry(self.engineer, child_dir, prefix="dir_lc_old", content=b"old\n")
+        self.assertTrue(self.engineer.write("hp.entry", e_already_del, {"deleted": True}))
+
+        # Viewer denied all 3 directory lifecycle RPCs; engineer denied permanent_delete.
+        self.assert_calls_denied(self.viewer, (
+            ("hp.directory", "logical_delete", [[parent_dir]]),
+            ("hp.directory", "restore", [[parent_dir]]),
+            ("hp.directory", "permanent_delete", [[parent_dir]]),
+        ))
+        self.assert_rpc_denied(self.engineer, "hp.directory", "permanent_delete", [[parent_dir]])
+
+        # Vault root rejected on logical_delete and permanent_delete.
+        root_id = self.vault.root_dir_id
+        self.assert_rpc_denied(self.engineer, "hp.directory", "logical_delete", [[root_id]], expected="UserError")
+        self.assert_rpc_denied(self.pdm_admin, "hp.directory", "logical_delete", [[root_id]], expected="UserError")
+        self.assert_rpc_denied(self.pdm_admin, "hp.directory", "permanent_delete", [[root_id]], expected="UserError")
+
+        # Empty directory logical_delete + restore + permanent_delete.
+        self.assertEqual(
+            self.logical_delete_dirs(self.engineer, [empty_dir]),
+            {"deleted_dir_ids": [empty_dir], "deleted_entry_ids": []},
+        )
+        self.assertTrue(self.admin.read_field("hp.directory", empty_dir, "deleted"))
+        self.assertEqual(self.restore_dirs(self.engineer, [empty_dir]), {"restored_dir_ids": [empty_dir]})
+        self.assertFalse(self.admin.read_field("hp.directory", empty_dir, "deleted"))
+        self.assertEqual(
+            self.perm_delete_dirs(self.pdm_admin, [empty_dir]),
+            {"deleted_dir_ids": [empty_dir], "deleted_entry_ids": []},
+        )
+        self.assert_records_absent((("hp.directory", empty_dir),))
+
+        # Engineer logical_delete blocked atomically when subtree entry is checked out to another user.
+        self.assertTrue(self.checkout(self.engineer2, v_grand))
+        self.assert_rpc_denied(self.engineer, "hp.directory", "logical_delete", [[parent_dir]], expected="UserError")
+        for did in (parent_dir, child_dir, grand_dir):
+            self.assertFalse(self.admin.read_field("hp.directory", did, "deleted"))
+        for eid in (e_parent, e_grand):
+            self.assertFalse(self.admin.read_field("hp.entry", eid, "deleted"))
+
+        # Once checkout is released, engineer logical_delete succeeds across the subtree.
+        self.assertTrue(self.engineer2.write("hp.entry", e_grand, {"is_checked_out": False}))
+        del_res = self.logical_delete_dirs(self.engineer, [parent_dir])
+        self.assertEqual(del_res["deleted_dir_ids"], sorted([parent_dir, child_dir, grand_dir]))
+        self.assertEqual(del_res["deleted_entry_ids"], sorted([e_parent, e_grand]))
+        for did in (parent_dir, child_dir, grand_dir):
+            self.assertTrue(self.admin.read_field("hp.directory", did, "deleted"))
+        for eid in (e_parent, e_grand, e_already_del):
+            self.assertTrue(self.admin.read_field("hp.entry", eid, "deleted"))
+
+        # Restore rejects child while parent is deleted, and rejects [parent, grand] non-recursively.
+        self.assert_rpc_denied(self.engineer, "hp.directory", "restore", [[child_dir]], expected="UserError")
+        self.assert_rpc_denied(
+            self.engineer, "hp.directory", "restore", [[parent_dir, grand_dir], False], expected="UserError"
+        )
+
+        # Batch non-recursive restore of [child, parent] succeeds; recursive restore finishes grand.
+        self.assertEqual(
+            self.restore_dirs(self.engineer, [child_dir, parent_dir], recursive=False),
+            {"restored_dir_ids": sorted([parent_dir, child_dir])},
+        )
+        self.assertFalse(self.admin.read_field("hp.directory", parent_dir, "deleted"))
+        self.assertFalse(self.admin.read_field("hp.directory", child_dir, "deleted"))
+        self.assertTrue(self.admin.read_field("hp.directory", grand_dir, "deleted"))
+
+        self.assertEqual(
+            self.restore_dirs(self.engineer, [parent_dir], recursive=True),
+            {"restored_dir_ids": [grand_dir]},
+        )
+        self.assertFalse(self.admin.read_field("hp.directory", grand_dir, "deleted"))
+
+        # PDM admin permanent_delete removes entire subtree (both active and deleted entries) deepest-first.
+        self.assertTrue(self.admin.write("hp.entry", e_parent, {"deleted": False}))
+        pd_res = self.perm_delete_dirs(self.pdm_admin, [parent_dir])
+        self.assertEqual(pd_res["deleted_dir_ids"], sorted([parent_dir, child_dir, grand_dir]))
+        self.assertEqual(pd_res["deleted_entry_ids"], sorted([e_parent, e_grand, e_already_del]))
+        self.assert_records_absent((
+            ("hp.directory", [parent_dir, child_dir, grand_dir]),
+            ("hp.entry", [e_parent, e_grand, e_already_del]),
+        ))
+        self.assertEqual(self.admin.search("hp.directory", [("id", "=", sibling_dir)]), [sibling_dir])

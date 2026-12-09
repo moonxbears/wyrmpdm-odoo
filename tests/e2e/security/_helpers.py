@@ -398,6 +398,20 @@ class SecurityTestCase(unittest.TestCase):
         kwargs = {"force_released": True} if force_released else None
         return sess.execute_kw("hp.entry", "permanent_delete", [list(entry_ids)], kwargs=kwargs)
 
+    def logical_delete_dirs(self, sess: AuthenticatedSession, dir_ids: Sequence[int]) -> dict[str, Any]:
+        return sess.execute_kw("hp.directory", "logical_delete", [list(dir_ids)])
+
+    def restore_dirs(
+        self, sess: AuthenticatedSession, dir_ids: Sequence[int], *, recursive: bool = True
+    ) -> dict[str, Any]:
+        return sess.execute_kw("hp.directory", "restore", [list(dir_ids), recursive])
+
+    def perm_delete_dirs(
+        self, sess: AuthenticatedSession, dir_ids: Sequence[int], *, force_released: bool = False
+    ) -> dict[str, Any]:
+        kwargs = {"force_released": True} if force_released else None
+        return sess.execute_kw("hp.directory", "permanent_delete", [list(dir_ids)], kwargs=kwargs)
+
     def assert_fault(
         self, fn: Callable[[], Any], expected: Iterable[str] | str | None = None, msg_substr: str | None = None
     ) -> OdooRpcFault:

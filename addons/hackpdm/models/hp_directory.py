@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import logging
+
 from odoo import api, fields, models
 from odoo.exceptions import AccessError, UserError, ValidationError
 
 from . import hp_guard
+
+_logger = logging.getLogger(__name__)
 
 
 class hp_directory(models.Model):
@@ -44,13 +48,13 @@ class hp_directory(models.Model):
         if not self._check_recursion():
             raise ValidationError("Error! You cannot create recursive directories.")
 
-    def _deleted_ancestor(self):
-        """Return the first deleted directory among self and its ancestors, or empty recordset."""
+    def _deleted_ancestor(self, excluded_ids=()):
+        """Return the first deleted directory among self and its ancestors not in excluded_ids."""
         cur = self
         seen = set()
         while cur and cur.id not in seen:
             seen.add(cur.id)
-            if cur.deleted:
+            if cur.deleted and cur.id not in excluded_ids:
                 return cur
             cur = cur.parent_id
         return self.browse()
@@ -110,41 +114,93 @@ class hp_directory(models.Model):
                     raise UserError("Directories cannot be created already deleted.")
         return super().create(vals_list)
 
-    def _cascade_soft_delete_subdirs(self):
+    def _require_pdm_user(self, action_desc):
+        if not (self.env.su or self.env.user.has_group("hackpdm.group_pdm_user")):
+            raise AccessError(f"Only HackPDM engineers or administrators can {action_desc}.")
+
+    def _resolve_target_dirs(self, dir_ids, *, action, allow_root=True, root_verb=None, sudo=False):
+        cleaned = hp_guard.clean_id_list(
+            dir_ids,
+            allow_empty=False,
+            allow_none=False,
+            error_msg=f"{action} expects positive integer directory id(s), got {dir_ids!r}",
+        )
+        unique_ids = list(dict.fromkeys(cleaned))
+        if not sudo:
+            self.env["hp.directory"].check_access_rights("read")
+            model = self.env["hp.directory"]
+        else:
+            model = self.sudo().with_context(active_test=False)
+        records = model.browse(unique_ids).exists()
+        if len(records) != len(unique_ids):
+            found = set(records.ids)
+            missing = next(did for did in unique_ids if did not in found)
+            raise UserError(f"Directory with ID {missing} does not exist.")
+        if not sudo:
+            records.check_access_rule("read")
+        if not allow_root:
+            verb = root_verb or action.replace("_", " ")
+            for rec in records:
+                if not rec.parent_id:
+                    raise UserError(f"Cannot {verb} root directory '{rec.name}'.")
+        return records
+
+    def _subtree_dir_depths(self, root_ids):
+        """Return [(id, max_depth, deleted), ...] for root_ids and all descendants, deepest-first."""
+        if not root_ids:
+            return []
         self.env["hp.directory"].flush_model(["parent_id", "deleted"])
         self.env.cr.execute(
             """
-            WITH RECURSIVE subdirs (id) AS (
-                SELECT id FROM hp_directory WHERE id = ANY(%s)
-            UNION
-                SELECT d.id FROM hp_directory d JOIN subdirs s ON d.parent_id = s.id
+            WITH RECURSIVE subdirs (id, depth, path) AS (
+                SELECT id, 0, ARRAY[id]
+                FROM hp_directory
+                WHERE id = ANY(%s)
+            UNION ALL
+                SELECT d.id, s.depth + 1, s.path || d.id
+                FROM hp_directory d
+                JOIN subdirs s ON d.parent_id = s.id
+                WHERE NOT (d.id = ANY(s.path))
             )
-            SELECT s.id FROM subdirs s JOIN hp_directory d ON d.id = s.id
-            WHERE s.id <> ALL(%s) AND COALESCE(d.deleted, false) = false
+            SELECT d.id, MAX(s.depth) AS max_depth, COALESCE(d.deleted, false) AS deleted
+            FROM subdirs s
+            JOIN hp_directory d ON d.id = s.id
+            GROUP BY d.id, d.deleted
+            ORDER BY max_depth DESC, d.id DESC
             """,
-            (self.ids, self.ids),
+            (list(root_ids),),
         )
-        child_ids = [row[0] for row in self.env.cr.fetchall()]
+        return [(row[0], row[1], bool(row[2])) for row in self.env.cr.fetchall()]
+
+    def _subtree_entry_ids(self, dir_ids, *, include_deleted=False):
+        """Return sorted hp.entry IDs belonging to any directory in dir_ids."""
+        if not dir_ids:
+            return []
+        self.env["hp.entry"].flush_model(["dir_id", "deleted"])
+        deleted_clause = "" if include_deleted else " AND COALESCE(deleted, false) = false"
+        self.env.cr.execute(
+            f"SELECT id FROM hp_entry WHERE dir_id = ANY(%s){deleted_clause} ORDER BY id",
+            (list(dir_ids),),
+        )
+        return [row[0] for row in self.env.cr.fetchall()]
+
+    def _cascade_soft_delete_subdirs(self):
+        root_set = set(self.ids)
+        child_ids = [
+            did for did, _depth, is_del in self._subtree_dir_depths(self.ids)
+            if did not in root_set and not is_del
+        ]
         if child_ids:
             self.env["hp.directory"].sudo().with_context(_cascading_dir_delete=True).browse(child_ids).write(
                 {"deleted": True}
             )
 
     def _cascade_restore_subdirs(self):
-        self.env["hp.directory"].flush_model(["parent_id", "deleted"])
-        self.env.cr.execute(
-            """
-            WITH RECURSIVE subdirs (id) AS (
-                SELECT id FROM hp_directory WHERE id = ANY(%s)
-            UNION
-                SELECT d.id FROM hp_directory d JOIN subdirs s ON d.parent_id = s.id
-            )
-            SELECT s.id FROM subdirs s JOIN hp_directory d ON d.id = s.id
-            WHERE s.id <> ALL(%s) AND COALESCE(d.deleted, false) = true
-            """,
-            (self.ids, self.ids),
-        )
-        child_ids = [row[0] for row in self.env.cr.fetchall()]
+        root_set = set(self.ids)
+        child_ids = [
+            did for did, _depth, is_del in self._subtree_dir_depths(self.ids)
+            if did not in root_set and is_del
+        ]
         if child_ids:
             self.env["hp.directory"].sudo().with_context(_cascading_dir_restore=True).browse(child_ids).write(
                 {"deleted": False}
@@ -158,9 +214,12 @@ class hp_directory(models.Model):
         if "parent_id" in vals:
             self._validate_parent_id(vals["parent_id"], required=not is_admin)
         elif "deleted" in vals and not vals["deleted"]:
+            restoring_set = set(self.ids)
             for rec in self:
                 if rec.parent_id:
-                    self._validate_parent_id(rec.parent_id.id, required=False)
+                    deleted_anc = rec.parent_id._deleted_ancestor(excluded_ids=restoring_set)
+                    if deleted_anc:
+                        raise UserError(f"Parent directory '{deleted_anc.complete_name}' has been deleted.")
         restoring_ids = self.filtered("deleted").ids if ("deleted" in vals and not vals["deleted"]) else []
         res = super().write(vals)
         if vals.get("deleted") and self.ids and not self.env.context.get("_cascading_dir_delete"):
@@ -174,35 +233,102 @@ class hp_directory(models.Model):
         return res
 
     @api.model
+    def logical_delete(self, dir_ids):
+        """Soft-delete directories and all active subtree directories and entries."""
+        self._require_pdm_user("delete directories")
+        self.env["hp.entry"].check_access_rights("write")
+        records = self._resolve_target_dirs(
+            dir_ids, action="logical_delete", allow_root=False, root_verb="delete",
+        )
+        rows = self._subtree_dir_depths(records.ids)
+        subtree_dir_ids = [did for did, _depth, _is_del in rows]
+        active_dir_ids = sorted(did for did, _depth, is_del in rows if not is_del)
+        active_entry_ids = self._subtree_entry_ids(subtree_dir_ids, include_deleted=False)
+        entries = self.env["hp.entry"].sudo().browse(active_entry_ids) if active_entry_ids else self.env["hp.entry"]
+        if not hp_guard.is_pdm_admin(self.env):
+            if active_entry_ids:
+                self.env["hp.entry"].browse(active_entry_ids).check_access_rule("write")
+            uid = self.env.uid
+            for entry in entries:
+                hp_guard.check_checkout_holder(uid, entry.checkout_user, entry.name)
+                if entry.release_ids:
+                    raise UserError(f"Cannot delete '{entry.name}' because it has released versions.")
+        if entries:
+            entries.write({"deleted": True})
+        if active_dir_ids:
+            self.env["hp.directory"].sudo().with_context(_cascading_dir_delete=True).browse(active_dir_ids).write(
+                {"deleted": True}
+            )
+        _logger.info(
+            "PDM directory logical delete: uid=%s dirs=%s entries=%s",
+            self.env.uid, active_dir_ids, active_entry_ids,
+        )
+        return {
+            "deleted_dir_ids": active_dir_ids,
+            "deleted_entry_ids": active_entry_ids,
+        }
+
+    @api.model
     def restore(self, dir_ids, recursive=True):
         """Restore deleted directories (and optionally deleted descendants) for engineers and admins."""
-        if not (self.env.su or self.env.user.has_group("hackpdm.group_pdm_user")):
-            raise AccessError("Only HackPDM engineers or administrators can restore directories.")
+        self._require_pdm_user("restore directories")
         if not isinstance(recursive, bool):
             raise UserError("restore: recursive must be a boolean.")
-        dir_ids = hp_guard.clean_id_list(
-            dir_ids, allow_empty=False, allow_none=False,
-            error_msg=f"restore expects directory id(s), got {dir_ids!r}",
-        )
-        self.env["hp.directory"].check_access_rights("read")
-        unique_ids = list(dict.fromkeys(dir_ids))
-        records = self.env["hp.directory"].browse(unique_ids).exists()
-        if len(records) != len(unique_ids):
-            found = set(records.ids)
-            missing = next(did for did in unique_ids if did not in found)
-            raise UserError(f"Directory with ID {missing} does not exist.")
-        records.check_access_rule("read")
+        records = self._resolve_target_dirs(dir_ids, action="restore", allow_root=True)
+        if recursive:
+            rows = self._subtree_dir_depths(records.ids)
+            restored_ids = sorted(did for did, _depth, is_del in rows if is_del)
+        else:
+            restored_ids = sorted(records.filtered("deleted").ids)
+        restoring_set = set(restored_ids)
         for rec in records:
             if rec.parent_id:
-                self._validate_parent_id(rec.parent_id.id, required=False)
-        to_restore = records.filtered("deleted")
-        restored_ids = set(to_restore.ids)
-        if to_restore:
-            to_restore.sudo().with_context(_cascading_dir_restore=True).write({"deleted": False})
-        if recursive:
-            child_ids = records._cascade_restore_subdirs()
-            restored_ids.update(child_ids)
-        return {"restored_dir_ids": sorted(restored_ids)}
+                deleted_anc = rec.parent_id._deleted_ancestor(excluded_ids=restoring_set)
+                if deleted_anc:
+                    raise UserError(f"Parent directory '{deleted_anc.complete_name}' has been deleted.")
+        if restored_ids:
+            self.env["hp.directory"].sudo().with_context(_cascading_dir_restore=True).browse(restored_ids).write(
+                {"deleted": False}
+            )
+        _logger.info(
+            "PDM directory restore: uid=%s dirs=%s recursive=%s",
+            self.env.uid, restored_ids, recursive,
+        )
+        return {"restored_dir_ids": restored_ids}
+
+    @api.model
+    def permanent_delete(self, dir_ids, force_released=False):
+        """Permanently delete directories and all subtree entries/versions/releases (admin only)."""
+        hp_guard.require_admin(self.env, "permanent_delete")
+        if not isinstance(force_released, bool):
+            raise UserError("permanent_delete: force_released must be a boolean.")
+        records = self._resolve_target_dirs(
+            dir_ids,
+            action="permanent_delete",
+            allow_root=False,
+            root_verb="permanently delete",
+            sudo=True,
+        )
+        rows = self._subtree_dir_depths(records.ids)
+        subtree_dir_ids = [did for did, _depth, _is_del in rows]
+        entry_ids = self._subtree_entry_ids(subtree_dir_ids, include_deleted=True)
+        if entry_ids:
+            self.env["hp.entry"].permanent_delete(entry_ids, force_released=force_released)
+        by_depth: dict[int, list[int]] = {}
+        for did, depth, _is_del in rows:
+            by_depth.setdefault(depth, []).append(did)
+        Directory = self.sudo().with_context(active_test=False)
+        for depth in sorted(by_depth, reverse=True):
+            Directory.browse(by_depth[depth]).unlink()
+        deleted_dir_ids = sorted(subtree_dir_ids)
+        _logger.info(
+            "PDM directory permanent delete: uid=%s dirs=%s entries=%s",
+            self.env.uid, deleted_dir_ids, entry_ids,
+        )
+        return {
+            "deleted_dir_ids": deleted_dir_ids,
+            "deleted_entry_ids": entry_ids,
+        }
 
     @api.depends("name", "parent_id", "parent_id.complete_name")
     def _compute_complete_name(self):

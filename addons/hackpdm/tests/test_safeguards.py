@@ -248,3 +248,116 @@ class TestSafeguards(HackpdmCase):
         ent_held.with_user(self.alice).write({"is_checked_out": False})
         self._next_rpc()
         self.assertFalse(ent_held.checkout_user)
+
+    # --- directory lifecycle RPC safeguards -------------------------------
+
+    def test_directory_logical_delete_guards_rbac_root_checkout_and_release(self):
+        viewer = self._create_viewer("hp_sg_dir_viewer", "Viewer Dir SG")
+        pdm_admin = self._create_pdm_admin("hp_sg_dir_admin", "Admin Dir SG")
+        parent_dir, child_dir = self._setup_nested_dirs("hp_sg_ld")
+        e_clean, _ = self._make_file("sg_ld_clean.txt", b"clean", folder=parent_dir, user=self.alice, node=self.node)
+        e_held, v_held = self._make_file("sg_ld_held.txt", b"held", folder=child_dir, user=self.alice, node=self.node)
+        self._checkout(self.bob, v_held)
+
+        # Viewer denied with AccessError
+        with self.assertRaises(AccessError):
+            self._model("hp.directory", viewer).logical_delete([parent_dir.id])
+
+        # Vault root (parent_id=False) rejected for both engineer and admin
+        for user in (self.alice, pdm_admin):
+            with self.assertRaises(UserError):
+                self._model("hp.directory", user).logical_delete([self.folder.id])
+            with self.assertRaises(UserError):
+                self._model("hp.directory", user).logical_delete([parent_dir.id, self.folder.id])
+
+        # Non-admin blocked atomically when any subtree entry is checked out to another user
+        with self.assertRaises(UserError):
+            self._model("hp.directory", self.alice).logical_delete([parent_dir.id])
+        self._next_rpc()
+        self.assertFalse(any(r.deleted for r in (parent_dir, child_dir, e_clean, e_held)))
+
+        # Non-admin allowed when entry is checked out to themselves
+        e_held.with_user(self.bob).write({"is_checked_out": False})
+        self._next_rpc()
+        self._checkout(self.alice, v_held)
+        res_self = self._model("hp.directory", self.alice).logical_delete([parent_dir.id])
+        self._next_rpc()
+        self.assertEqual(res_self["deleted_dir_ids"], sorted([parent_dir.id, child_dir.id]))
+        self.assertEqual(res_self["deleted_entry_ids"], sorted([e_clean.id, e_held.id]))
+
+        # Non-admin blocked when subtree contains a released entry; admin allowed
+        rel_parent, rel_child = self._setup_nested_dirs("hp_sg_ld_rel")
+        e_rel, v_rel = self._make_file("sg_ld_rel.txt", b"rel", folder=rel_child, user=self.alice, node=self.node)
+        review = self.env["hp.release.review"].create({"review_release_version_id": v_rel.id})
+        self.env["hp.release.review"].reviewer_decision(review.id, True, "ship")
+        self._next_rpc()
+        with self.assertRaises(UserError):
+            self._model("hp.directory", self.alice).logical_delete([rel_parent.id])
+        self._next_rpc()
+        self.assertFalse(rel_parent.deleted)
+        self.assertFalse(e_rel.deleted)
+
+        res_adm = self._model("hp.directory", pdm_admin).logical_delete([rel_parent.id])
+        self._next_rpc()
+        self.assertEqual(res_adm["deleted_dir_ids"], sorted([rel_parent.id, rel_child.id]))
+        self.assertEqual(res_adm["deleted_entry_ids"], [e_rel.id])
+
+        # Bad ID arguments rejected
+        DirAlice = self._model("hp.directory", self.alice)
+        self._assert_raises_all(
+            UserError,
+            ([], None, False, [0], [-1], [True], ["1"], [999999999]),
+            DirAlice.logical_delete,
+        )
+
+    def test_directory_restore_guards_rbac_deleted_parent_and_args(self):
+        viewer = self._create_viewer("hp_sg_rst_viewer", "Viewer Restore SG")
+        parent_dir, child_dir = self._setup_nested_dirs("hp_sg_rst")
+        grand_dir = self._make_dir("hp_sg_rst_g", parent=child_dir)
+        self._model("hp.directory", self.alice).logical_delete([parent_dir.id])
+        self._next_rpc()
+
+        with self.assertRaises(AccessError):
+            self._model("hp.directory", viewer).restore([parent_dir.id])
+
+        DirAlice = self._model("hp.directory", self.alice)
+        # Child cannot be restored while parent remains deleted
+        with self.assertRaises(UserError):
+            DirAlice.restore([child_dir.id])
+        # Grandchild cannot be restored with parent when intermediate child is omitted and recursive=False
+        with self.assertRaises(UserError):
+            DirAlice.restore([parent_dir.id, grand_dir.id], recursive=False)
+        self._next_rpc()
+        self.assertTrue(all(d.deleted for d in (parent_dir, child_dir, grand_dir)))
+
+        # Non-boolean recursive and bad IDs rejected
+        self._assert_raises_all(UserError, (
+            lambda: DirAlice.restore([parent_dir.id], recursive="yes"),
+            lambda: DirAlice.restore([parent_dir.id], recursive=1),
+            lambda: DirAlice.restore([]),
+            lambda: DirAlice.restore([999999999]),
+        ))
+
+    def test_directory_permanent_delete_guards_admin_only_root_and_args(self):
+        viewer = self._create_viewer("hp_sg_pd_viewer", "Viewer PD SG")
+        pdm_admin = self._create_pdm_admin("hp_sg_pd_admin", "Admin PD SG")
+        parent_dir, child_dir = self._setup_nested_dirs("hp_sg_pd")
+        ent, _ = self._make_file("sg_pd.txt", b"keep", folder=child_dir, user=self.alice, node=self.node)
+
+        for non_admin in (viewer, self.alice):
+            with self.assertRaises(AccessError):
+                self._model("hp.directory", non_admin).permanent_delete([parent_dir.id])
+        self._next_rpc()
+        self.assertTrue(all(r.exists() for r in (parent_dir, child_dir, ent)))
+
+        DirAdmin = self._model("hp.directory", pdm_admin)
+        self._assert_raises_all(UserError, (
+            lambda: DirAdmin.permanent_delete([self.folder.id]),
+            lambda: DirAdmin.permanent_delete([parent_dir.id, self.folder.id]),
+            lambda: DirAdmin.permanent_delete([]),
+            lambda: DirAdmin.permanent_delete([True]),
+            lambda: DirAdmin.permanent_delete([999999999]),
+            lambda: DirAdmin.permanent_delete([parent_dir.id], force_released="yes"),
+        ))
+        self._next_rpc()
+        self.assertTrue(all(r.exists() for r in (parent_dir, child_dir, ent)))
