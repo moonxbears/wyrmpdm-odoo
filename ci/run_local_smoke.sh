@@ -122,7 +122,7 @@ fi
 if [[ "$MODE" != --tests-only ]]; then
 	if [[ "${NO_BUILD:-0}" != 1 ]]; then
 		log "Building desktop client"
-		dotnet build Src/HackPDM/HackPDM.csproj -f net10.0-desktop -p:Platform=x64 -c Debug -v q -nologo
+		dotnet build Src/HackPDM/HackPDM.csproj -f net10.0-desktop -p:Platform=x64 -p:EnableSmokeTests=true -c Debug -v q -nologo
 	fi
 	log "Client smoke test"
 	export HACKPDM_SMOKE_TEST=1 \
