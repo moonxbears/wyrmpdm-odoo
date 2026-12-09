@@ -38,8 +38,9 @@ services:
 
   odoo:
     build:
-      context: ../ci
-      dockerfile: Dockerfile
+      context: ..
+      dockerfile: ci/Dockerfile
+      target: prod
     image: hackpdm-odoo-prod:16.0
     container_name: hackpdm-prod-odoo
     restart: unless-stopped

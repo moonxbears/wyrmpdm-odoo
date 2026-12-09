@@ -1,0 +1,34 @@
+# Python / Odoo
+__pycache__/
+*.py[co]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+odoo-app/
+odoo-venv/
+addons/queue_job
+addons/hackpdm/models/.__init__.py.swp
+
+# Local runtime & deployment secrets
+/config/odoo.conf
+/deploy/.env
+
+# Test & coverage artifacts
+TestResults/
+coverage*.xml
+coverage*.json
+coverage*.info
+odoo-tests.log
+/smoke-report.json
+
+# Editor / OS
+.vscode/
+.idea/
+*.swp
+*~
+*#
+.DS_Store
+Thumbs.db
+desktop.ini

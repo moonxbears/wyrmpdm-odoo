@@ -1,0 +1,100 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  seed-and-syntax:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Compile-check Python sources
+        run: python3 -m compileall -q addons/hackpdm deploy tests
+
+      - name: Run seed XML and release-publisher unit tests
+        run: python3 -m unittest discover -s tests -p "test_*.py" -v
+
+  odoo-tests-and-security-e2e:
+    runs-on: ubuntu-latest
+    needs: seed-and-syntax
+    timeout-minutes: 30
+
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_USER: odoo
+          POSTGRES_PASSWORD: odoo
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U odoo"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+    env:
+      ODOO_IMAGE: hackpdm-odoo:16.0
+      ODOO_DB: hackpdm_ci
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Build multi-stage Odoo 16.0 CI image
+        run: docker build -f ci/Dockerfile --target ci -t "$ODOO_IMAGE" .
+
+      - name: Install hackpdm addon and verify module state
+        run: |
+          docker run --rm --network host \
+            -e HOST=localhost -e USER=odoo -e PASSWORD=odoo \
+            -v "$GITHUB_WORKSPACE/addons:/mnt/extra-addons:ro" \
+            "$ODOO_IMAGE" \
+            odoo -d "$ODOO_DB" -i hackpdm --without-demo=all --stop-after-init
+          state=$(psql -h localhost -U odoo -d "$ODOO_DB" -tAc "select state from ir_module_module where name = 'hackpdm'")
+          echo "hackpdm module state: $state"
+          test "$state" = "installed"
+
+      - name: Run Odoo 16.0 hackpdm addon tests
+        run: |
+          docker run --rm --network host \
+            -e HOST=localhost -e USER=odoo -e PASSWORD=odoo \
+            -v "$GITHUB_WORKSPACE/addons:/mnt/extra-addons:ro" \
+            "$ODOO_IMAGE" \
+            odoo -d "${ODOO_DB}_tests" -i hackpdm --without-demo=all --test-enable --test-tags /hackpdm --stop-after-init 2>&1 | tee odoo-tests.log
+          test "${PIPESTATUS[0]}" -eq 0
+          for suite in TestSafeguards TestServerFunctions; do grep -q "Starting $suite" odoo-tests.log; done
+
+      - name: Run security E2E suite (63 RBAC/guard tests)
+        env:
+          HACKPDM_E2E_ODOO_IMAGE: ${{ env.ODOO_IMAGE }}
+        run: |
+          mkdir -p TestResults
+          python3 tests/e2e/run_e2e.py --suite security --json-out TestResults/security-e2e.json
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results
+          path: |
+            odoo-tests.log
+            TestResults
+          if-no-files-found: ignore
