@@ -8,10 +8,12 @@ class hp_release(models.Model):
 
     release_note = fields.Char(related="release_review_id.release_note", string="release note")
     release_stamp = fields.Datetime(string="time stamp", default=lambda self: fields.Datetime.now())
-    release_version_id = fields.Many2one(comodel_name="hp.version", ondelete="cascade")
+    release_version_id = fields.Many2one(comodel_name="hp.version", ondelete="restrict")
     release_user_id = fields.Many2one(comodel_name="res.users", ondelete="set null", string="release user")
     reviewer_user_id = fields.Many2one(comodel_name="res.users", ondelete="set null", string="reviewed by")
-    entry_id = fields.Many2one(related="release_version_id.entry_id", comodel_name="hp.entry", string="entry")
+    entry_id = fields.Many2one(
+        related="release_version_id.entry_id", comodel_name="hp.entry", store=True, index=True, string="entry"
+    )
     release_review_id = fields.Many2one(comodel_name="hp.release.review", ondelete="set null", string="release review")
 
 

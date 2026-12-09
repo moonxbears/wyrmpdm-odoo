@@ -19,7 +19,7 @@ def _or_domain(*clauses):
 class hp_entry_name_filter(models.Model):
     _name = "hp.entry.name.filter"
     _description = "hp entry name filter"
-    _inherit = "hp.common.model"
+    _inherit = ["hp.common.model", "hp.admin.only"]
 
     name_proto = fields.Char(string="name prototype")
     name_regex = fields.Char(string="name regex")
@@ -51,12 +51,12 @@ class hp_entry(models.Model):
     )
     latest_file_size = fields.Integer(related="latest_version_id.file_size", string="latest file size")
     latest_version_id = fields.Many2one(
-        comodel_name="hp.version", index=True, search="_search_latest_version",
-        compute="_compute_latest_version", string="latest version",
+        comodel_name="hp.version", index=True, store=True, compute_sudo=True,
+        ondelete="set null", compute="_compute_latest_version", string="latest version",
     )
     latest_release_id = fields.Many2one(
-        comodel_name="hp.release", index=True, search="_search_latest_release",
-        compute="_compute_latest_release", string="latest release",
+        comodel_name="hp.release", index=True, store=True, compute_sudo=True,
+        ondelete="set null", compute="_compute_latest_release", string="latest release",
     )
     dir_id = fields.Many2one(comodel_name="hp.directory", index=True, ondelete="restrict", string="directory id")
     type_id = fields.Many2one(comodel_name="hp.type", ondelete="set null", string="type")
@@ -95,7 +95,7 @@ class hp_entry(models.Model):
         return bool(self.dir_id._deleted_ancestor())
 
     def _validate_type_id(self, type_id):
-        hp_guard.require_record(
+        return hp_guard.require_record(
             self.env, "hp.type", type_id, not_found_msg=f"File type ID {type_id!r} does not exist.", sudo=True
         )
 
@@ -114,20 +114,21 @@ class hp_entry(models.Model):
                 logging.warning("Invalid regex filter ID %s (%s): %s", flt.id, flt.name_regex, exc)
 
     def _check_restricted_type(self, name, type_id=None):
-        if not isinstance(name, str):
+        if not isinstance(name, str) or not name:
             raise UserError(f"File {name!r} has no extension and cannot be added while restrict_types is enabled.")
-        ext = name.rsplit(".", 1)[1].lstrip(".").lower() if "." in name else ""
-        if not ext:
-            raise UserError(f"File '{name}' has no extension and cannot be added while restrict_types is enabled.")
-        allowed = {
-            (t.file_ext or "").strip().lstrip(".").lower()
-            for t in self.env["hp.type"].sudo().search([])
-            if t.file_ext
-        }
-        if ext not in allowed:
+        types = self.env["hp.type"].sudo().search([])
+        if not any(t.matches_filename(name) for t in types):
+            if "." not in name:
+                raise UserError(f"File '{name}' has no extension and cannot be added while restrict_types is enabled.")
+            ext = name.rsplit(".", 1)[1].lstrip(".").lower()
             raise UserError(f"File type '.{ext}' for '{name}' is not allowed while restrict_types is enabled.")
         if type_id is not False and type_id is not None:
-            self._validate_type_id(type_id)
+            type_rec = self._validate_type_id(type_id)
+            if not type_rec.matches_filename(name):
+                raise UserError(
+                    f"File type '{type_rec.file_ext or type_rec.type_regex}' (ID {type_rec.id}) "
+                    f"does not match file name '{name}' while restrict_types is enabled."
+                )
 
     def _check_accepts_new_version(self, uid, *, check_user_rules=True, commit_mode=False):
         """Validate that a new version may be added to this entry (active dir/entry and checkout rules)."""
@@ -216,6 +217,10 @@ class hp_entry(models.Model):
                     raise UserError(
                         f"Directory of '{rec.name}' has been deleted and '{rec.name}' cannot be modified."
                     )
+        if vals and (vals.get("deleted") or "name" in vals or "dir_id" in vals):
+            for rec in self:
+                if rec.sudo().release_ids:
+                    raise UserError(f"Cannot delete, rename, or move '{rec.name}' because it has released versions.")
         if not _HOLDER_ONLY_FIELDS.intersection(vals):
             return
         new_holder = hp_guard.check_checkout_target(uid, vals.get("checkout_user"))
@@ -257,21 +262,6 @@ class hp_entry(models.Model):
             props = record.version_ids.mapped("version_property_ids") if record.version_ids else False
             record.version_property_ids = props
 
-    def _search_latest_version(self, operator, value):
-        self.env["hp.version"].flush_model(["entry_id"])
-        self.env.cr.execute(
-            "SELECT entry_id, MAX(id) FROM hp_version WHERE entry_id IS NOT NULL GROUP BY entry_id"
-        )
-        latest_by_entry = dict(self.env.cr.fetchall())
-        if value is False or value is None:
-            if operator in ("=", "!="):
-                return [("id", "not in" if operator == "=" else "in", list(latest_by_entry))]
-            raise UserError(f"Unsupported search on latest version: {operator} {value!r}")
-        is_name = isinstance(value, str) or (isinstance(value, (list, tuple)) and value and isinstance(value[0], str))
-        version_domain = [("name" if is_name else "id", operator, value)]
-        matching = set(self.env["hp.version"].search(version_domain).ids)
-        return [("id", "in", [entry for entry, latest in latest_by_entry.items() if latest in matching])]
-
     @api.depends("version_ids")
     def _compute_latest_version(self):
         real_ids = [rec.id for rec in self if isinstance(rec.id, int)]
@@ -291,6 +281,7 @@ class hp_entry(models.Model):
             else:
                 record.latest_version_id = False
 
+    @api.depends("release_ids", "release_ids.release_version_id", "release_ids.release_stamp")
     def _compute_latest_release(self):
         epoch = fields.Datetime.from_string("1970-01-01")
         for record in self:
@@ -303,9 +294,11 @@ class hp_entry(models.Model):
                 record.latest_release_id = False
 
     @api.model
-    def permanent_delete(self, entry_ids):
+    def permanent_delete(self, entry_ids, force_released=False):
         """Permanently delete entries with all versions, properties, releases, and reviews (admin only)."""
         hp_guard.require_admin(self.env, "permanent_delete")
+        if not isinstance(force_released, bool):
+            raise UserError("permanent_delete: force_released must be a boolean.")
         entry_ids = hp_guard.clean_id_list(
             entry_ids,
             allow_none=False,
@@ -320,6 +313,12 @@ class hp_entry(models.Model):
         releases = self.env["hp.release"].sudo().search(
             _or_domain(("release_version_id", "in", versions.ids), ("entry_id", "in", entries.ids))
         )
+        if releases and not force_released:
+            released_names = sorted({r.entry_id.name for r in releases if r.entry_id})
+            raise UserError(
+                f"Cannot permanently delete released entries ({', '.join(released_names)}); "
+                f"unrelease them first or pass force_released=True."
+            )
         if versions or releases:
             self.env["hp.release.version.rel"].sudo().search(
                 _or_domain(("release_version", "in", versions.ids), ("release_id", "in", releases.ids))

@@ -45,6 +45,7 @@ class AddonSeedDataFileTests(unittest.TestCase):
         expected_scalars = {
             "hp_settings_restrict_properties": ("restrict_properties", "bool"),
             "hp_settings_restrict_types": ("restrict_types", "bool"),
+            "hp_settings_enforce_sandbox_isolation": ("enforce_sandbox_isolation", "bool"),
             "hp_settings_client_version": ("client_version", "char"),
             "hp_settings_client_latest_version": ("client_latest_version", "char"),
             "hp_settings_client_download_url": ("client_download_url", "char"),

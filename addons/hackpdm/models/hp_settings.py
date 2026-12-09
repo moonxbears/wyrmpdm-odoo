@@ -5,7 +5,7 @@ from odoo.exceptions import UserError
 class hp_settings(models.Model):
     _name = "hp.settings"
     _description = "hp settings"
-    _inherit = "hp.domain.guard"
+    _inherit = ["hp.domain.guard", "hp.admin.only"]
     _sql_constraints = [("name_uniq", "unique (name)", "Setting names must be unique")]
 
     name = fields.Char(required=True, string="Name")

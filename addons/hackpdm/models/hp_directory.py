@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from odoo import api, fields, models
-from odoo.exceptions import UserError
+from odoo.exceptions import AccessError, UserError, ValidationError
 
 from . import hp_guard
 
@@ -39,6 +39,11 @@ class hp_directory(models.Model):
         for directory in self:
             hp_guard.check_name(directory.name, "folder")
 
+    @api.constrains("parent_id")
+    def _check_parent_recursion(self):
+        if not self._check_recursion():
+            raise ValidationError("Error! You cannot create recursive directories.")
+
     def _deleted_ancestor(self):
         """Return the first deleted directory among self and its ancestors, or empty recordset."""
         cur = self
@@ -49,6 +54,17 @@ class hp_directory(models.Model):
                 return cur
             cur = cur.parent_id
         return self.browse()
+
+    def _is_sandboxed_in_hierarchy(self):
+        """Return True if self or any ancestor directory is marked sandboxed."""
+        cur = self
+        seen = set()
+        while cur and cur.id not in seen:
+            seen.add(cur.id)
+            if cur.sandboxed:
+                return True
+            cur = cur.parent_id
+        return False
 
     def _validate_active_dir(
         self, dir_id, *, required=True, label="Directory",
@@ -114,6 +130,27 @@ class hp_directory(models.Model):
                 {"deleted": True}
             )
 
+    def _cascade_restore_subdirs(self):
+        self.env["hp.directory"].flush_model(["parent_id", "deleted"])
+        self.env.cr.execute(
+            """
+            WITH RECURSIVE subdirs (id) AS (
+                SELECT id FROM hp_directory WHERE id = ANY(%s)
+            UNION
+                SELECT d.id FROM hp_directory d JOIN subdirs s ON d.parent_id = s.id
+            )
+            SELECT s.id FROM subdirs s JOIN hp_directory d ON d.id = s.id
+            WHERE s.id <> ALL(%s) AND COALESCE(d.deleted, false) = true
+            """,
+            (self.ids, self.ids),
+        )
+        child_ids = [row[0] for row in self.env.cr.fetchall()]
+        if child_ids:
+            self.env["hp.directory"].sudo().with_context(_cascading_dir_restore=True).browse(child_ids).write(
+                {"deleted": False}
+            )
+        return child_ids
+
     def write(self, vals):
         is_admin = hp_guard.is_pdm_admin(self.env)
         if "name" in vals:
@@ -124,10 +161,48 @@ class hp_directory(models.Model):
             for rec in self:
                 if rec.parent_id:
                     self._validate_parent_id(rec.parent_id.id, required=False)
+        restoring_ids = self.filtered("deleted").ids if ("deleted" in vals and not vals["deleted"]) else []
         res = super().write(vals)
         if vals.get("deleted") and self.ids and not self.env.context.get("_cascading_dir_delete"):
             self._cascade_soft_delete_subdirs()
+        if (
+            restoring_ids
+            and not self.env.context.get("_cascading_dir_restore")
+            and not self.env.context.get("_skip_cascade_dir_restore")
+        ):
+            self.browse(restoring_ids)._cascade_restore_subdirs()
         return res
+
+    @api.model
+    def restore(self, dir_ids, recursive=True):
+        """Restore deleted directories (and optionally deleted descendants) for engineers and admins."""
+        if not (self.env.su or self.env.user.has_group("hackpdm.group_pdm_user")):
+            raise AccessError("Only HackPDM engineers or administrators can restore directories.")
+        if not isinstance(recursive, bool):
+            raise UserError("restore: recursive must be a boolean.")
+        dir_ids = hp_guard.clean_id_list(
+            dir_ids, allow_empty=False, allow_none=False,
+            error_msg=f"restore expects directory id(s), got {dir_ids!r}",
+        )
+        self.env["hp.directory"].check_access_rights("read")
+        unique_ids = list(dict.fromkeys(dir_ids))
+        records = self.env["hp.directory"].browse(unique_ids).exists()
+        if len(records) != len(unique_ids):
+            found = set(records.ids)
+            missing = next(did for did in unique_ids if did not in found)
+            raise UserError(f"Directory with ID {missing} does not exist.")
+        records.check_access_rule("read")
+        for rec in records:
+            if rec.parent_id:
+                self._validate_parent_id(rec.parent_id.id, required=False)
+        to_restore = records.filtered("deleted")
+        restored_ids = set(to_restore.ids)
+        if to_restore:
+            to_restore.sudo().with_context(_cascading_dir_restore=True).write({"deleted": False})
+        if recursive:
+            child_ids = records._cascade_restore_subdirs()
+            restored_ids.update(child_ids)
+        return {"restored_dir_ids": sorted(restored_ids)}
 
     @api.depends("name", "parent_id", "parent_id.complete_name")
     def _compute_complete_name(self):
@@ -251,7 +326,11 @@ class hp_directory(models.Model):
         return [row[0] for row in self.env.cr.fetchall()]
 
     @api.model
-    def _recurse_directories_finding(self, directory, paths: list[str], index: int, directories: list):
+    def _recurse_directories_finding(self, directory, paths: list[str], index: int, directories: list, _seen: set[int] | None = None):
+        _seen = set() if _seen is None else _seen
+        if directory.id in _seen:
+            return {"index": index, "dir_id": directory.id, "known": directories}
+        _seen.add(directory.id)
         directories.append(directory.id)
         if index < len(paths) - 1:
             wanted = paths[index + 1]
@@ -261,7 +340,7 @@ class hp_directory(models.Model):
                 or children.filtered(lambda d: (d.name or "").casefold() == (wanted or "").casefold())[:1]
             )
             if match:
-                return self._recurse_directories_finding(match, paths, index + 1, directories)
+                return self._recurse_directories_finding(match, paths, index + 1, directories, _seen)
         return {"index": index, "dir_id": directory.id, "known": directories}
 
     @api.model

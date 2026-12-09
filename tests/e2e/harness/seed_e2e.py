@@ -73,7 +73,7 @@ def safe_permanent_delete(admin_sess: AuthenticatedSession, entry_ids: Iterable[
     ids = [int(i) for i in entry_ids if i]
     if ids:
         with suppress(Exception):
-            admin_sess.execute_kw("hp.entry", "permanent_delete", [ids])
+            admin_sess.execute_kw("hp.entry", "permanent_delete", [ids], {"force_released": True})
 
 
 def safe_unlink(admin_sess: AuthenticatedSession, model: str, rec_ids: Iterable[int]) -> None:

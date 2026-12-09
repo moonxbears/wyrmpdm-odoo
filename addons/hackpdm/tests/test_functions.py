@@ -515,7 +515,11 @@ class TestServerFunctions(HackpdmCase):
         release = self.env["hp.release"].browse(res["release_id"])
         rel_link = self.env["hp.release.version.rel"].create({"release_id": release.id, "release_version": version.id})
         self._next_rpc()
-        self.assertTrue(self.env["hp.entry"].permanent_delete([entry.id]))
+        with self.assertRaises(UserError):
+            self.env["hp.entry"].permanent_delete([entry.id])
+        self._next_rpc()
+        self.assertTrue(entry.exists())
+        self.assertTrue(self.env["hp.entry"].permanent_delete([entry.id], force_released=True))
         self._next_rpc()
         for rec in (entry, version, release, review, rel_link):
             self.assertFalse(rec.exists())

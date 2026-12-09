@@ -394,8 +394,9 @@ class SecurityTestCase(unittest.TestCase):
                 break
         return bytes(buf), expected_sha
 
-    def perm_delete(self, sess: AuthenticatedSession, entry_ids: Sequence[int]) -> Any:
-        return sess.execute_kw("hp.entry", "permanent_delete", [list(entry_ids)])
+    def perm_delete(self, sess: AuthenticatedSession, entry_ids: Sequence[int], *, force_released: bool = False) -> Any:
+        kwargs = {"force_released": True} if force_released else None
+        return sess.execute_kw("hp.entry", "permanent_delete", [list(entry_ids)], kwargs=kwargs)
 
     def assert_fault(
         self, fn: Callable[[], Any], expected: Iterable[str] | str | None = None, msg_substr: str | None = None

@@ -227,8 +227,20 @@ class hp_upload(models.Model):
 def _link_or_copy(source, target):
     try:
         os.link(source, target)
+    except FileExistsError:
+        return
     except OSError:
-        shutil.copyfile(source, target)
+        tmp_path = f"{target}.tmp.{os.getpid()}.{secrets.token_hex(6)}"
+        try:
+            shutil.copyfile(source, tmp_path)
+            try:
+                os.link(tmp_path, target)
+            except FileExistsError:
+                return
+            except OSError:
+                os.replace(tmp_path, target)
+        finally:
+            _remove_file(tmp_path)
 
 
 def _remove_file(path):

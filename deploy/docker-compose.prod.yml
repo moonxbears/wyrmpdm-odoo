@@ -53,7 +53,7 @@ services:
       USER: ${POSTGRES_USER:-odoo}
       PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
       ODOO_ADMIN_PASSWD: ${ODOO_ADMIN_PASSWD:?set ODOO_ADMIN_PASSWD in .env}
-      ODOO_RC: /var/lib/odoo/.odoo-prod.conf
+      ODOO_RC: /tmp/.odoo-prod.conf
     entrypoint:
       - /bin/bash
       - -c
@@ -70,6 +70,8 @@ services:
                 "[options]\n"
                 "addons_path = /usr/lib/python3/dist-packages/odoo/addons,/mnt/extra-addons\n"
                 "data_dir = /var/lib/odoo\n"
+                "list_db = False\n"
+                "gevent_port = 8072\n"
                 f"admin_passwd = {pw}\n"
             )
         '
@@ -82,6 +84,7 @@ services:
       - --without-demo=all
       - --no-database-list
       - --proxy-mode
+      - --gevent-port=8072
       - --workers=${ODOO_WORKERS:-5}
       - --max-cron-threads=1
       - --limit-request=8192
@@ -91,6 +94,9 @@ services:
       - --limit-memory-hard=2684354560
       - --log-level=info
       - --addons-path=/usr/lib/python3/dist-packages/odoo/addons,/mnt/extra-addons
+    expose:
+      - "8069"
+      - "8072"
     volumes:
       - odoo_data:/var/lib/odoo
       # Mount ONLY the production hackpdm addon (never hackpdm_test)

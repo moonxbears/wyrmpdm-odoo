@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import math
 
 from psycopg2 import OperationalError
 
@@ -94,6 +95,13 @@ class hp_pdm_commit(models.Model):
         )
         records = self.browse(commit_ids).exists()
         records._check_commit_owner()
+        if records:
+            self.env["hp.pdm.commit"].flush_model(["committed", "errored"])
+            self.env.cr.execute(
+                "SELECT id FROM hp_pdm_commit WHERE id = ANY(%s) ORDER BY id FOR UPDATE",
+                (sorted(records.ids),),
+            )
+            records.invalidate_recordset(["committed", "errored", "staged_ids"])
 
         for record in records:
             if record.committed or not record.staged_ids:
@@ -143,6 +151,29 @@ class hp_pdm_commit(models.Model):
             lines.append(f"\t- {model}:")
             lines.extend(f"\t\t- {rec_id}" for rec_id in ids)
         return "\n".join(lines) + "\n"
+
+    def _validate_directory_payload(self, payload: dict, summary_model: dict):
+        """Resolve staged parent directories and reuse matching active directories when present."""
+        if payload.pop("__internal__staged_parent", False):
+            staged_parent_id = payload.get("parent_id")
+            resolved_parent_id = summary_model.get("hp.directory", {}).get(staged_parent_id)
+            if not resolved_parent_id:
+                raise UserError(
+                    f"Cannot commit directory '{payload.get('name')}': associated staged parent directory "
+                    f"ID {staged_parent_id} was not created."
+                )
+            payload["parent_id"] = resolved_parent_id
+        dir_name = payload.get("name")
+        if isinstance(dir_name, str) and dir_name:
+            existing = self.env["hp.directory"].search(
+                [("parent_id", "=", payload.get("parent_id") or False), ("name", "=ilike", _like_literal(dir_name))],
+                limit=1,
+            )
+            if existing:
+                if existing.deleted:
+                    raise UserError(f"Directory '{dir_name}' already exists but is marked as deleted.")
+                return existing
+        return None
 
     def _validate_entry_payload(self, payload: dict):
         """Validate directory, name filters, restricted type, and case-insensitive uniqueness for hp.entry."""
@@ -207,6 +238,53 @@ class hp_pdm_commit(models.Model):
             payload["node_id"] = self.node_by.id
         return entry_rec
 
+    @staticmethod
+    def _infer_prop_type(payload: dict) -> str:
+        if payload.get("number_value") is not None and payload.get("number_value") is not False:
+            return "number"
+        if payload.get("date_value"):
+            return "date"
+        if isinstance(payload.get("yesno_value"), bool) and not payload.get("text_value"):
+            return "yesno"
+        return "text"
+
+    @staticmethod
+    def _validate_property_value_type(prop, payload: dict):
+        ptype = (prop.prop_type or "").strip().lower()
+        if ptype not in ("text", "number", "yesno", "date"):
+            return
+        has_text = payload.get("text_value") not in (None, False, "")
+        has_num = payload.get("number_value") is not None and payload.get("number_value") is not False
+        has_date = payload.get("date_value") not in (None, False, "")
+        if ptype == "number":
+            if has_num:
+                val = payload["number_value"]
+                if not isinstance(val, (int, float)) or isinstance(val, bool) or not math.isfinite(val):
+                    raise UserError(f"Property '{prop.name}' expects a finite number value.")
+            if (has_text or has_date) and not has_num:
+                raise UserError(f"Property '{prop.name}' has type 'number' and cannot store text or date values.")
+        elif ptype == "date":
+            if has_date:
+                try:
+                    fields.Datetime.to_datetime(payload["date_value"])
+                except (ValueError, TypeError) as exc:
+                    raise UserError(f"Property '{prop.name}' expects a valid datetime value.") from exc
+            if (has_text or has_num) and not has_date:
+                raise UserError(f"Property '{prop.name}' has type 'date' and cannot store text or number values.")
+        elif ptype == "yesno":
+            yv = payload.get("yesno_value")
+            if "yesno_value" in payload and yv is not None and not isinstance(yv, bool):
+                raise UserError(f"Property '{prop.name}' expects a boolean value.")
+            if (has_text or has_num or has_date) and not isinstance(yv, bool):
+                raise UserError(
+                    f"Property '{prop.name}' has type 'yesno' and cannot store text, number, or date values."
+                )
+        elif ptype == "text":
+            if has_text and not isinstance(payload["text_value"], str):
+                raise UserError(f"Property '{prop.name}' expects a text value.")
+            if (has_num or has_date) and not has_text:
+                raise UserError(f"Property '{prop.name}' has type 'text' and cannot store number or date values.")
+
     def _validate_version_property_payload(self, payload: dict, summary_model: dict):
         staged_version_id = payload.get("version_id")
         resolved_version_id = summary_model.get("hp.version", {}).get(staged_version_id)
@@ -225,6 +303,32 @@ class hp_pdm_commit(models.Model):
             )
             if not prop.active:
                 raise UserError(err)
+        else:
+            if hp_guard.has_val(payload, "prop_id"):
+                prop = hp_guard.require_record(
+                    self.env, "hp.property", payload["prop_id"],
+                    not_found_msg=f"Property ID {payload['prop_id']!r} does not exist.",
+                    sudo=True,
+                )
+            else:
+                prop_name = payload.get("prop_name")
+                if not isinstance(prop_name, str) or not prop_name.strip():
+                    raise UserError("Version property must specify prop_id or prop_name.")
+                clean_name = prop_name.strip()
+                Property = self.env["hp.property"].sudo()
+                prop = Property.search([("name", "=ilike", _like_literal(clean_name))], limit=1)
+                if not prop:
+                    prop = Property.with_context(active_test=False).search(
+                        [("name", "=ilike", _like_literal(clean_name))], limit=1
+                    )
+                if not prop:
+                    prop = Property.create({
+                        "name": clean_name,
+                        "prop_type": self._infer_prop_type(payload),
+                        "active": True,
+                    })
+                payload["prop_id"] = prop.id
+        self._validate_property_value_type(prop, payload)
 
     def _resolve_dependency_entry(self, parent_version, dep_windows_name, dep_path):
         Entry = self.env["hp.entry"]
@@ -236,7 +340,10 @@ class hp_pdm_commit(models.Model):
                 (dep_windows_name,),
             )
             hit = self.env.cr.fetchone()
-            return Entry.browse(hit[0]) if hit else Entry
+            if hit:
+                cand = Entry.browse(hit[0])
+                return cand if not cand._has_deleted_directory() else Entry
+            return Entry
         dep_filename = (dep_path or "").replace("\\", "/").split("/")[-1]
         if not dep_filename:
             return Entry
@@ -246,10 +353,11 @@ class hp_pdm_commit(models.Model):
                 [("dir_id", "=", parent_version.entry_id.dir_id.id), ("name", "=ilike", lit), ("deleted", "=", False)],
                 limit=1,
             )
-            if same_dir:
+            if same_dir and not same_dir._has_deleted_directory():
                 return same_dir
-        matches = Entry.search([("name", "=ilike", lit), ("deleted", "=", False)], limit=2)
-        return matches if len(matches) == 1 else Entry
+        matches = Entry.search([("name", "=ilike", lit), ("deleted", "=", False)])
+        active_matches = [m for m in matches if not m._has_deleted_directory()]
+        return active_matches[0] if len(active_matches) == 1 else Entry
 
     def _handle_version_relationship(self, row, payload: dict, summary_model: dict):
         """Link staged CAD parent/child versions without cross-folder fallback on explicit paths."""
@@ -268,6 +376,16 @@ class hp_pdm_commit(models.Model):
         parent_version = self.env["hp.version"].browse(parent_version_id)
         child_entry = self._resolve_dependency_entry(parent_version, dep_windows_name, dep_path)
         if child_entry and child_entry.latest_version_id and child_entry.latest_version_id != parent_version:
+            if self.env["hp.settings"].get_bool("enforce_sandbox_isolation", default=True):
+                parent_dir = parent_version.entry_id.dir_id
+                child_dir = child_entry.dir_id
+                parent_sandboxed = parent_dir._is_sandboxed_in_hierarchy() if parent_dir else False
+                child_sandboxed = child_dir._is_sandboxed_in_hierarchy() if child_dir else False
+                if not parent_sandboxed and child_sandboxed:
+                    raise UserError(
+                        f"Cannot commit dependency: non-sandboxed entry '{parent_version.entry_id.name}' "
+                        f"cannot reference sandboxed entry '{child_entry.name}' in '{child_dir.complete_name}'."
+                    )
             parent_version.sudo().write({"child_ids": [(4, child_entry.latest_version_id.id)]})
             row.write({"payload": {"complete": True}})
         else:
@@ -305,7 +423,22 @@ class hp_pdm_commit(models.Model):
             for field_name in _AUDIT_FIELDS:
                 payload.pop(field_name, None)
 
-            if target_model == "hp.entry":
+            if target_model == "hp.directory":
+                existing_dir = self._validate_directory_payload(payload, summary_model)
+                if existing_dir:
+                    summary_model.setdefault("hp.directory", {}).setdefault(row.id, existing_dir.id)
+                    row.write({"target_id": existing_dir.id, "payload": {"complete": True}})
+                    continue
+            elif target_model == "hp.entry":
+                if payload.pop("__internal__staged_dir", False):
+                    staged_dir_id = payload.get("dir_id")
+                    resolved_dir_id = summary_model.get("hp.directory", {}).get(staged_dir_id)
+                    if not resolved_dir_id:
+                        raise UserError(
+                            f"Cannot commit '{payload.get('name')}': associated staged directory ID "
+                            f"{staged_dir_id} was not created."
+                        )
+                    payload["dir_id"] = resolved_dir_id
                 self._validate_entry_payload(payload)
             elif target_model == "hp.version":
                 self._validate_version_payload(payload, summary_model)
@@ -319,7 +452,10 @@ class hp_pdm_commit(models.Model):
             model = self.env[target_model].sudo() if target_model == "hp.version.property" else self.env[target_model]
             payload = self._own_fields_only(model, payload)
             payload["commit_id"] = self.id
-            rec = model.create(payload)
+            if target_model == "hp.version" and upload_id is not None:
+                rec = model.with_context(_commit_upload_attached=True).create(payload)
+            else:
+                rec = model.create(payload)
             summary_model.setdefault(target_model, {}).setdefault(row.id, rec.id)
             row.write({"target_id": rec.id, "payload": {"complete": True}})
             if target_model == "hp.version":

@@ -227,7 +227,8 @@ class TestServerRpcsAndInvariants(SecurityTestCase):
         att_ids = self.admin.search("ir.attachment", att_dom)
         self.assertTrue(att_ids)
 
-        self.assertIs(self.perm_delete(adm, [eid]), True)
+        self.assert_rpc_denied(adm, "hp.entry", "permanent_delete", [[eid]], expected="UserError")
+        self.assertIs(self.perm_delete(adm, [eid], force_released=True), True)
         self.assert_records_absent((
             ("hp.entry", eid), ("hp.version", vid), ("hp.version.property", vp_id),
             ("hp.release", rel_id), ("hp.release.review", rev_id),

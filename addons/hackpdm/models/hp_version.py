@@ -141,6 +141,9 @@ class hp_version(models.Model):
             if entry_id in seen_entries:
                 raise UserError("Cannot create multiple versions for the same entry in a single batch.")
             seen_entries.add(entry_id)
+        if not is_admin and not self.env.context.get("_commit_upload_attached"):
+            if "file_contents" not in vals or vals["file_contents"] in (None, False):
+                raise UserError("file_contents is required when creating a version.")
         if hp_guard.has_val(vals, "file_contents"):
             _validate_base64_contents(vals["file_contents"])
         if hp_guard.has_val(vals, "node_id"):
@@ -200,6 +203,15 @@ class hp_version(models.Model):
             self._check_preview_image_write(vals)
         return super().write(vals)
 
+    def unlink(self):
+        if self.ids:
+            released = self.env["hp.release"].sudo().search([("release_version_id", "in", self.ids)], limit=1)
+            if released:
+                raise UserError(
+                    f"Cannot delete released version {released.release_version_id.id}; remove its release first."
+                )
+        return super().unlink()
+
     @staticmethod
     def _validate_preview_image_payload(payload):
         if not payload:
@@ -216,6 +228,11 @@ class hp_version(models.Model):
             raise ValidationError("Preview image must be a PNG, JPEG, BMP, GIF, or WebP image.")
 
     def _check_preview_image_write(self, vals):
+        if self.ids and (
+            any(rec.release_id for rec in self)
+            or self.env["hp.release"].sudo().search_count([("release_version_id", "in", self.ids)])
+        ):
+            raise UserError("Cannot modify preview image of a released version.")
         if not hp_guard.is_pdm_admin(self.env):
             uid = self.env.uid
             for rec in self:
@@ -335,9 +352,18 @@ class hp_version(models.Model):
         if not attachment:
             return {"data": "", "size": 0, "checksum": ""}
         if attachment.store_fname:
-            with open(attachment._full_path(attachment.store_fname), "rb") as stored:
-                stored.seek(offset)
-                piece = stored.read(length)
+            try:
+                with open(attachment._full_path(attachment.store_fname), "rb") as stored:
+                    stored.seek(offset)
+                    piece = stored.read(length)
+            except FileNotFoundError as exc:
+                _logger.error(
+                    "Stored filestore blob %r missing for hp.version %s (attachment %s)",
+                    attachment.store_fname, version.id, attachment.id,
+                )
+                raise UserError(
+                    f"Stored file content for version {version.id} is missing from the server filestore."
+                ) from exc
         else:
             piece = (attachment.raw or b"")[offset:offset + length]
         return {
