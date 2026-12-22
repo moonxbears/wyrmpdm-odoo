@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <!-- removes expired telemetry error groups, events, stale uploading bundles, and spool files -->
+    <record id="ir_cron_hp_telemetry_gc" model="ir.cron">
+        <field name="name">HackPDM: prune expired telemetry and stale bundles</field>
+        <field name="model_id" ref="model_hp_error_group"/>
+        <field name="state">code</field>
+        <field name="code">model._gc_telemetry()</field>
+        <field name="interval_number">1</field>
+        <field name="interval_type">days</field>
+        <field name="numbercall">-1</field>
+        <field name="active" eval="True"/>
+    </record>
+</odoo>

@@ -38,7 +38,7 @@ _SENSITIVE_RES_USERS_FIELDS = _AUTH_SECRET_FIELDS | frozenset((
 ))
 _SENSITIVE_FIELD_NAMES = _AUTH_SECRET_FIELDS | frozenset(("access_token", "apikey", "api_key", "secret"))
 _SENSITIVE_MODEL_FIELDS = frozenset(
-    {("hp.upload", "token")}
+    {("hp.upload", "token"), ("hp.diagnostics.bundle", "token")}
     | {
         ("ir.attachment", f)
         for f in ("raw", "datas", "db_datas", "store_fname", "index_content", "url", "access_token")

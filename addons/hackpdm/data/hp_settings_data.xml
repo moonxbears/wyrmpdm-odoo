@@ -53,5 +53,29 @@
             <field name="type">char</field>
             <field name="char_value">{"schema":1,"required_version":"&gt;=1.2.0, &lt;2.0.0","editions":{"lite":{"latest_version":"","release_notes_url":"https://github.com/moonxbears/wyrmpdm/releases","packages":{}},"full":{"latest_version":"","release_notes_url":"https://github.com/moonxbears/wyrmpdm-full/releases","packages":{}}}}</field>
         </record>
+        <record id="hp_settings_client_telemetry_mode" model="hp.settings">
+            <field name="name">client_telemetry_mode</field>
+            <field name="description">client error telemetry collection mode: off, crashes_only, or errors</field>
+            <field name="type">char</field>
+            <field name="char_value">off</field>
+        </record>
+        <record id="hp_settings_client_diagnostics_upload_enabled" model="hp.settings">
+            <field name="name">client_diagnostics_upload_enabled</field>
+            <field name="description">allow clients to upload chunked ZIP diagnostics bundles</field>
+            <field name="type">bool</field>
+            <field name="bool_value" eval="False"/>
+        </record>
+        <record id="hp_settings_telemetry_retention_days" model="hp.settings">
+            <field name="name">telemetry_retention_days</field>
+            <field name="description">days to retain client error groups, events, and diagnostics bundles (clamped 1..3650)</field>
+            <field name="type">int</field>
+            <field name="int_value" eval="60"/>
+        </record>
+        <record id="hp_settings_telemetry_max_bundle_mb" model="hp.settings">
+            <field name="name">telemetry_max_bundle_mb</field>
+            <field name="description">maximum diagnostics bundle upload size in MiB (clamped 1..200)</field>
+            <field name="type">int</field>
+            <field name="int_value" eval="50"/>
+        </record>
     </data>
 </odoo>

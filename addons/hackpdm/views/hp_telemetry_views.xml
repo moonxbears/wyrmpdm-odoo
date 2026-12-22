@@ -1,0 +1,334 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <!-- Error Groups -->
+    <record id="hp_error_group_view_tree" model="ir.ui.view">
+        <field name="name">hp.error.group.tree</field>
+        <field name="model">hp.error.group</field>
+        <field name="arch" type="xml">
+            <tree string="Error Groups" create="false"
+                  decoration-danger="level == 'crash'"
+                  decoration-warning="level == 'critical'"
+                  decoration-muted="state == 'ignored'">
+                <field name="state"/>
+                <field name="level"/>
+                <field name="category"/>
+                <field name="title"/>
+                <field name="client_version"/>
+                <field name="occurrence_count"/>
+                <field name="affected_user_count"/>
+                <field name="affected_node_count"/>
+                <field name="last_seen_utc"/>
+            </tree>
+        </field>
+    </record>
+
+    <record id="hp_error_group_view_form" model="ir.ui.view">
+        <field name="name">hp.error.group.form</field>
+        <field name="model">hp.error.group</field>
+        <field name="arch" type="xml">
+            <form string="Error Group" create="false">
+                <header>
+                    <button name="action_mark_resolved" type="object" string="Mark Resolved"
+                            class="btn-primary" attrs="{'invisible': [('state', '=', 'resolved')]}"/>
+                    <button name="action_mark_ignored" type="object" string="Ignore"
+                            attrs="{'invisible': [('state', '=', 'ignored')]}"/>
+                    <button name="action_reopen" type="object" string="Reopen"
+                            attrs="{'invisible': [('state', '=', 'open')]}"/>
+                    <field name="state" widget="statusbar" statusbar_visible="open,resolved,ignored"/>
+                </header>
+                <sheet>
+                    <div class="oe_title">
+                        <h1>
+                            <field name="title"/>
+                        </h1>
+                    </div>
+                    <group>
+                        <group>
+                            <field name="fingerprint"/>
+                            <field name="client_version"/>
+                            <field name="level"/>
+                            <field name="category"/>
+                            <field name="exception_type"/>
+                        </group>
+                        <group>
+                            <field name="occurrence_count"/>
+                            <field name="affected_user_count"/>
+                            <field name="affected_node_count"/>
+                            <field name="first_seen_utc"/>
+                            <field name="last_seen_utc"/>
+                            <field name="last_rid"/>
+                            <field name="last_os_description"/>
+                            <field name="last_runtime_description"/>
+                            <field name="resolved_at"/>
+                            <field name="resolved_by"/>
+                        </group>
+                    </group>
+                    <notebook>
+                        <page string="Sample">
+                            <group>
+                                <field name="sample_message"/>
+                                <field name="sample_stack_trace"/>
+                            </group>
+                        </page>
+                        <page string="Events">
+                            <field name="event_ids" readonly="1">
+                                <tree>
+                                    <field name="last_seen_utc"/>
+                                    <field name="level"/>
+                                    <field name="category"/>
+                                    <field name="count"/>
+                                    <field name="user_id"/>
+                                    <field name="node_id"/>
+                                    <field name="correlation_id"/>
+                                    <field name="rid"/>
+                                </tree>
+                            </field>
+                        </page>
+                        <page string="Diagnostics Bundles">
+                            <field name="bundle_ids" readonly="1">
+                                <tree>
+                                    <field name="create_date"/>
+                                    <field name="filename"/>
+                                    <field name="state"/>
+                                    <field name="size"/>
+                                    <field name="user_id"/>
+                                    <field name="node_id"/>
+                                </tree>
+                            </field>
+                        </page>
+                    </notebook>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="hp_error_group_view_search" model="ir.ui.view">
+        <field name="name">hp.error.group.search</field>
+        <field name="model">hp.error.group</field>
+        <field name="arch" type="xml">
+            <search string="Search Error Groups">
+                <field name="title"/>
+                <field name="fingerprint"/>
+                <field name="category"/>
+                <field name="client_version"/>
+                <field name="exception_type"/>
+                <filter name="filter_open" string="Open" domain="[('state', '=', 'open')]"/>
+                <filter name="filter_resolved" string="Resolved" domain="[('state', '=', 'resolved')]"/>
+                <filter name="filter_ignored" string="Ignored" domain="[('state', '=', 'ignored')]"/>
+                <separator/>
+                <filter name="filter_crash" string="Crashes" domain="[('level', '=', 'crash')]"/>
+                <filter name="filter_critical" string="Critical" domain="[('level', '=', 'critical')]"/>
+                <group expand="0" string="Group By">
+                    <filter name="group_state" string="State" context="{'group_by': 'state'}"/>
+                    <filter name="group_level" string="Level" context="{'group_by': 'level'}"/>
+                    <filter name="group_category" string="Category" context="{'group_by': 'category'}"/>
+                    <filter name="group_version" string="Client Version" context="{'group_by': 'client_version'}"/>
+                </group>
+            </search>
+        </field>
+    </record>
+
+    <record id="action_hp_error_group" model="ir.actions.act_window">
+        <field name="name">Error Groups</field>
+        <field name="res_model">hp.error.group</field>
+        <field name="view_mode">tree,form</field>
+        <field name="search_view_id" ref="hp_error_group_view_search"/>
+        <field name="context">{'search_default_filter_open': 1}</field>
+    </record>
+
+    <!-- Error Events -->
+    <record id="hp_error_event_view_tree" model="ir.ui.view">
+        <field name="name">hp.error.event.tree</field>
+        <field name="model">hp.error.event</field>
+        <field name="arch" type="xml">
+            <tree string="Error Events" create="false" edit="false">
+                <field name="last_seen_utc"/>
+                <field name="level"/>
+                <field name="category"/>
+                <field name="exception_type"/>
+                <field name="count"/>
+                <field name="user_id"/>
+                <field name="node_id"/>
+                <field name="correlation_id"/>
+                <field name="rid"/>
+                <field name="group_id"/>
+            </tree>
+        </field>
+    </record>
+
+    <record id="hp_error_event_view_form" model="ir.ui.view">
+        <field name="name">hp.error.event.form</field>
+        <field name="model">hp.error.event</field>
+        <field name="arch" type="xml">
+            <form string="Error Event" create="false" edit="false">
+                <sheet>
+                    <group>
+                        <group>
+                            <field name="group_id"/>
+                            <field name="level"/>
+                            <field name="category"/>
+                            <field name="exception_type"/>
+                            <field name="count"/>
+                            <field name="correlation_id"/>
+                        </group>
+                        <group>
+                            <field name="user_id"/>
+                            <field name="node_id"/>
+                            <field name="first_seen_utc"/>
+                            <field name="last_seen_utc"/>
+                            <field name="rid"/>
+                            <field name="os_description"/>
+                            <field name="runtime_description"/>
+                        </group>
+                    </group>
+                    <group>
+                        <field name="message"/>
+                        <field name="stack_trace"/>
+                        <field name="context_json"/>
+                    </group>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="hp_error_event_view_search" model="ir.ui.view">
+        <field name="name">hp.error.event.search</field>
+        <field name="model">hp.error.event</field>
+        <field name="arch" type="xml">
+            <search string="Search Error Events">
+                <field name="category"/>
+                <field name="exception_type"/>
+                <field name="correlation_id"/>
+                <field name="user_id"/>
+                <field name="node_id"/>
+                <field name="group_id"/>
+                <filter name="filter_crash" string="Crashes" domain="[('level', '=', 'crash')]"/>
+                <filter name="filter_critical" string="Critical" domain="[('level', '=', 'critical')]"/>
+                <group expand="0" string="Group By">
+                    <filter name="group_level" string="Level" context="{'group_by': 'level'}"/>
+                    <filter name="group_category" string="Category" context="{'group_by': 'category'}"/>
+                    <filter name="group_user" string="User" context="{'group_by': 'user_id'}"/>
+                    <filter name="group_node" string="Node" context="{'group_by': 'node_id'}"/>
+                </group>
+            </search>
+        </field>
+    </record>
+
+    <record id="action_hp_error_event" model="ir.actions.act_window">
+        <field name="name">Error Events</field>
+        <field name="res_model">hp.error.event</field>
+        <field name="view_mode">tree,form</field>
+        <field name="search_view_id" ref="hp_error_event_view_search"/>
+    </record>
+
+    <!-- Diagnostics Bundles -->
+    <record id="hp_diagnostics_bundle_view_tree" model="ir.ui.view">
+        <field name="name">hp.diagnostics.bundle.tree</field>
+        <field name="model">hp.diagnostics.bundle</field>
+        <field name="arch" type="xml">
+            <tree string="Diagnostics Bundles" create="false" edit="false">
+                <field name="create_date"/>
+                <field name="filename"/>
+                <field name="state"/>
+                <field name="size"/>
+                <field name="received"/>
+                <field name="user_id"/>
+                <field name="node_id"/>
+                <field name="client_version"/>
+                <field name="rid"/>
+                <field name="error_group_id"/>
+            </tree>
+        </field>
+    </record>
+
+    <record id="hp_diagnostics_bundle_view_form" model="ir.ui.view">
+        <field name="name">hp.diagnostics.bundle.form</field>
+        <field name="model">hp.diagnostics.bundle</field>
+        <field name="arch" type="xml">
+            <form string="Diagnostics Bundle" create="false" edit="false">
+                <sheet>
+                    <group>
+                        <group>
+                            <field name="filename"/>
+                            <field name="state"/>
+                            <field name="size"/>
+                            <field name="received"/>
+                            <field name="sha256"/>
+                            <field name="attachment_id"/>
+                        </group>
+                        <group>
+                            <field name="user_id"/>
+                            <field name="node_id"/>
+                            <field name="client_version"/>
+                            <field name="rid"/>
+                            <field name="os_description"/>
+                            <field name="error_group_id"/>
+                            <field name="error_group_fingerprint"/>
+                        </group>
+                    </group>
+                    <group>
+                        <field name="notes"/>
+                    </group>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="hp_diagnostics_bundle_view_search" model="ir.ui.view">
+        <field name="name">hp.diagnostics.bundle.search</field>
+        <field name="model">hp.diagnostics.bundle</field>
+        <field name="arch" type="xml">
+            <search string="Search Diagnostics Bundles">
+                <field name="filename"/>
+                <field name="sha256"/>
+                <field name="client_version"/>
+                <field name="user_id"/>
+                <field name="node_id"/>
+                <field name="error_group_fingerprint"/>
+                <filter name="filter_stored" string="Stored" domain="[('state', '=', 'stored')]"/>
+                <filter name="filter_uploading" string="Uploading" domain="[('state', '=', 'uploading')]"/>
+                <group expand="0" string="Group By">
+                    <filter name="group_state" string="State" context="{'group_by': 'state'}"/>
+                    <filter name="group_user" string="User" context="{'group_by': 'user_id'}"/>
+                    <filter name="group_version" string="Client Version" context="{'group_by': 'client_version'}"/>
+                </group>
+            </search>
+        </field>
+    </record>
+
+    <record id="action_hp_diagnostics_bundle" model="ir.actions.act_window">
+        <field name="name">Diagnostics Bundles</field>
+        <field name="res_model">hp.diagnostics.bundle</field>
+        <field name="view_mode">tree,form</field>
+        <field name="search_view_id" ref="hp_diagnostics_bundle_view_search"/>
+    </record>
+
+    <!-- Admin-only Telemetry Menus -->
+    <menuitem
+        id="hack_menu_telemetry"
+        name="Telemetry"
+        parent="hack_menu_root"
+        groups="hackpdm.group_pdm_admin"
+        sequence="90"/>
+    <menuitem
+        id="hack_menu_error_groups"
+        name="Error Groups"
+        parent="hack_menu_telemetry"
+        action="action_hp_error_group"
+        groups="hackpdm.group_pdm_admin"
+        sequence="1"/>
+    <menuitem
+        id="hack_menu_error_events"
+        name="Error Events"
+        parent="hack_menu_telemetry"
+        action="action_hp_error_event"
+        groups="hackpdm.group_pdm_admin"
+        sequence="2"/>
+    <menuitem
+        id="hack_menu_diagnostics_bundles"
+        name="Diagnostics Bundles"
+        parent="hack_menu_telemetry"
+        action="action_hp_diagnostics_bundle"
+        groups="hackpdm.group_pdm_admin"
+        sequence="3"/>
+</odoo>
